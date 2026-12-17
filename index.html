@@ -1,0 +1,998 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>蔡磊语翻译器 · V1.1</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  :root {
+    --bg: #030a08;
+    --pine: #1c4e43;
+    --pine-light: #276b5c;
+    --jade: #2ea88c;
+    --mint: #5ef0cb;
+    --cream: #f2ebd9;
+    --cream-dim: #d8cfb8;
+    --gold: #d6b26e;
+    --text: #eef5f1;
+    --muted: rgba(238, 245, 241, .52);
+  }
+
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC",
+                 "Microsoft YaHei", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ===== 背景层 ===== */
+  #bgCanvas {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    display: block;
+  }
+
+  .aurora {
+    position: fixed;
+    inset: -20%;
+    z-index: 1;
+    pointer-events: none;
+    background:
+      radial-gradient(42% 42% at 18% 22%, rgba(46, 168, 140, .28), transparent 70%),
+      radial-gradient(36% 36% at 82% 28%, rgba(214, 178, 110, .15), transparent 70%),
+      radial-gradient(48% 48% at 52% 88%, rgba(28, 78, 67, .55), transparent 72%);
+    filter: blur(46px);
+    animation: auroraMove 18s ease-in-out infinite alternate;
+  }
+
+  @keyframes auroraMove {
+    0%   { transform: translate3d(-2%, -1%, 0) scale(1); }
+    50%  { transform: translate3d(2%, 2%, 0) scale(1.08); }
+    100% { transform: translate3d(-1%, 1%, 0) scale(1.04); }
+  }
+
+  .grid {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(rgba(242, 235, 217, .035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(242, 235, 217, .035) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(circle at 50% 45%, #000 25%, transparent 78%);
+    -webkit-mask-image: radial-gradient(circle at 50% 45%, #000 25%, transparent 78%);
+    animation: gridPan 26s linear infinite;
+  }
+
+  @keyframes gridPan {
+    from { background-position: 0 0, 0 0; }
+    to   { background-position: 48px 48px, 48px 48px; }
+  }
+
+  #cursorGlow {
+    position: fixed;
+    width: 540px;
+    height: 540px;
+    left: 0; top: 0;
+    z-index: 2;
+    pointer-events: none;
+    border-radius: 50%;
+    background: radial-gradient(circle,
+      rgba(46, 168, 140, .22) 0%,
+      rgba(214, 178, 110, .10) 38%,
+      transparent 70%);
+    transform: translate(-50%, -50%);
+    transition: opacity .4s ease;
+    opacity: 0;
+    will-change: transform;
+  }
+
+  .scanline {
+    position: fixed;
+    inset: 0;
+    z-index: 3;
+    pointer-events: none;
+    background: repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 3px,
+      rgba(242, 235, 217, .014) 3px,
+      rgba(242, 235, 217, .014) 4px
+    );
+    mix-blend-mode: overlay;
+  }
+
+  /* ===== 主容器 ===== */
+  .stage {
+    position: relative;
+    z-index: 10;
+    height: 100%;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    perspective: 1400px;
+  }
+
+  /* ===== 外层卡片框：负责流光边框 + 3D 倾斜 ===== */
+  .cardFrame {
+    position: relative;
+    width: min(480px, 100%);
+    border-radius: 30px;
+    will-change: transform;
+    transition: transform .12s ease-out;
+  }
+
+  /* 旋转流光边框：与卡片完全重合，不再向外扩 1px */
+  .cardFrame::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    border-radius: inherit;
+    padding: 1px;
+    background: conic-gradient(from var(--angle, 0deg),
+      transparent 0%,
+      var(--jade) 12%,
+      var(--mint) 24%,
+      transparent 38%,
+      transparent 62%,
+      var(--gold) 75%,
+      transparent 88%);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    opacity: .85;
+    animation: spinAngle 7s linear infinite;
+    pointer-events: none;
+  }
+
+  @property --angle {
+    syntax: '<angle>';
+    initial-value: 0deg;
+    inherits: false;
+  }
+
+  @keyframes spinAngle {
+    to { --angle: 360deg; }
+  }
+
+  /* ===== 卡片本体：负责玻璃背景，裁剪内部溢出 ===== */
+  .card {
+    position: relative;
+    width: 100%;
+    border-radius: 30px;
+    overflow: hidden; /* 关键：内部光晕不再闪到卡片外 */
+    padding: 46px 40px 36px;
+    background:
+      linear-gradient(160deg, rgba(242, 235, 217, .08), rgba(242, 235, 217, .015) 55%),
+      rgba(8, 24, 20, .68);
+    border: 1px solid rgba(242, 235, 217, .12);
+    backdrop-filter: blur(26px) saturate(140%);
+    -webkit-backdrop-filter: blur(26px) saturate(140%);
+    box-shadow:
+      0 40px 100px rgba(0, 0, 0, .75),
+      0 0 0 1px rgba(242, 235, 217, .05) inset,
+      0 1px 0 rgba(242, 235, 217, .16) inset;
+    animation: cardIn 1s cubic-bezier(.16, 1, .3, 1) both;
+  }
+
+  /* 去掉 3D 旋转，避免与 backdrop-filter 合成时边缘闪烁 */
+  @keyframes cardIn {
+    from { opacity: 0; transform: translateY(40px) scale(.94); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* 卡片内部顶部光晕，会被 overflow 裁剪到圆角内 */
+  .card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(80% 60% at 50% 0%,
+      rgba(46, 168, 140, .16), transparent 62%);
+    pointer-events: none;
+    opacity: .9;
+    z-index: 0;
+  }
+
+  .card > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* ===== 图标区域 ===== */
+  .logoWrap {
+    position: relative;
+    width: 100px;
+    height: 100px;
+    margin: 0 auto 26px;
+  }
+
+  .logoGlow {
+    position: absolute;
+    inset: -26px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(46, 168, 140, .48), transparent 68%);
+    filter: blur(14px);
+    animation: glowPulse 3.2s ease-in-out infinite;
+    z-index: 0;
+  }
+
+  @keyframes glowPulse {
+    0%, 100% { opacity: .5; transform: scale(1); }
+    50%      { opacity: .95; transform: scale(1.12); }
+  }
+
+  .logoRing {
+    position: absolute;
+    inset: -12px;
+    border-radius: 38px;
+    border: 1.5px dashed rgba(94, 240, 203, .42);
+    animation: ringSpin 15s linear infinite;
+    z-index: 1;
+  }
+  .logoRing.two {
+    inset: -22px;
+    border-radius: 46px;
+    border-color: rgba(214, 178, 110, .30);
+    animation-duration: 23s;
+    animation-direction: reverse;
+  }
+
+  @keyframes ringSpin {
+    to { transform: rotate(360deg); }
+  }
+
+  .logoBox {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: 27px;
+    overflow: hidden;
+    background: var(--pine);
+    box-shadow:
+      0 18px 48px rgba(0, 0, 0, .65),
+      0 0 0 1px rgba(242, 235, 217, .18) inset,
+      0 1px 0 rgba(242, 235, 217, .28) inset;
+    animation: logoFloat 4.2s ease-in-out infinite;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+  }
+
+  @keyframes logoFloat {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    50%      { transform: translateY(-6px) rotate(-1.2deg); }
+  }
+
+  .logoBox img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    border-radius: 27px;
+  }
+
+  .logoFallback {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: var(--pine);
+    color: var(--cream);
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 44px;
+    font-weight: 700;
+    letter-spacing: 1px;
+  }
+
+  .logoBox::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 27px;
+    background: linear-gradient(
+      145deg,
+      rgba(255, 255, 255, .22) 0%,
+      rgba(255, 255, 255, .04) 36%,
+      transparent 55%
+    );
+    pointer-events: none;
+  }
+
+  .logoBox::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 27px;
+    box-shadow: 0 0 0 1px rgba(242, 235, 217, .25) inset;
+    z-index: 3;
+    pointer-events: none;
+    animation: borderBreath 2.8s ease-in-out infinite;
+  }
+
+  @keyframes borderBreath {
+    0%, 100% { opacity: .4; }
+    50%      { opacity: 1; }
+  }
+
+  /* ===== 标题 ===== */
+  h1 {
+    font-size: 30px;
+    font-weight: 800;
+    letter-spacing: .8px;
+    text-align: center;
+    margin-bottom: 8px;
+    background: linear-gradient(100deg,
+      #fff 0%,
+      var(--cream) 30%,
+      var(--mint) 55%,
+      var(--gold) 75%,
+      #fff 100%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: titleShine 6s ease-in-out infinite;
+  }
+
+  @keyframes titleShine {
+    0%, 100% { background-position: 0% 50%; }
+    50%      { background-position: 100% 50%; }
+  }
+
+  .en {
+    display: block;
+    text-align: center;
+    font-size: 11px;
+    letter-spacing: 4.5px;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 22px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  /* ===== 版本徽章 ===== */
+  .badgeRow {
+    display: flex;
+    justify-content: center;
+    gap: 9px;
+    flex-wrap: wrap;
+    margin-bottom: 30px;
+  }
+
+  .badge {
+    position: relative;
+    font-size: 11.5px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    letter-spacing: .6px;
+    color: rgba(238, 245, 241, .84);
+    background: rgba(242, 235, 217, .055);
+    border: 1px solid rgba(242, 235, 217, .13);
+    overflow: hidden;
+    transition: transform .25s ease, border-color .25s ease;
+  }
+
+  .badge:hover {
+    transform: translateY(-2px);
+    border-color: rgba(94, 240, 203, .55);
+  }
+
+  .badge.version {
+    color: var(--cream);
+    font-weight: 700;
+    background: linear-gradient(135deg, rgba(28, 78, 67, .85), rgba(46, 168, 140, .35));
+    border-color: rgba(94, 240, 203, .45);
+    box-shadow: 0 0 22px rgba(46, 168, 140, .38);
+    animation: versionPulse 2.4s ease-in-out infinite;
+  }
+
+  @keyframes versionPulse {
+    0%, 100% { box-shadow: 0 0 22px rgba(46, 168, 140, .30); }
+    50%      { box-shadow: 0 0 34px rgba(214, 178, 110, .50); }
+  }
+
+  .badge.version::after {
+    content: "";
+    position: absolute;
+    top: 0; left: -60%;
+    width: 50%; height: 100%;
+    background: linear-gradient(100deg, transparent, rgba(242, 235, 217, .55), transparent);
+    transform: skewX(-20deg);
+    animation: badgeShine 3.2s ease-in-out infinite;
+  }
+
+  @keyframes badgeShine {
+    0%   { left: -60%; }
+    55%  { left: 130%; }
+    100% { left: 130%; }
+  }
+
+  /* ===== 下载按钮 ===== */
+  .btnWrap {
+    position: relative;
+  }
+
+  .btn {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    padding: 18px 26px;
+    border: none;
+    border-radius: 18px;
+    cursor: pointer;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: .8px;
+    color: var(--cream);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 11px;
+    background: linear-gradient(115deg,
+      #1c4e43 0%,
+      #27705f 35%,
+      #2ea88c 68%,
+      #1c4e43 100%);
+    background-size: 220% 100%;
+    background-position: 0% 50%;
+    box-shadow:
+      0 14px 40px rgba(0, 0, 0, .55),
+      0 10px 28px rgba(46, 168, 140, .30),
+      0 0 0 1px rgba(242, 235, 217, .18) inset,
+      0 1px 0 rgba(242, 235, 217, .30) inset;
+    transition: background-position .65s ease, box-shadow .3s ease,
+                transform .18s cubic-bezier(.2, .8, .2, 1);
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .btn:hover {
+    background-position: 100% 50%;
+    box-shadow:
+      0 20px 56px rgba(0, 0, 0, .65),
+      0 14px 40px rgba(94, 240, 203, .38),
+      0 0 0 1px rgba(242, 235, 217, .26) inset,
+      0 1px 0 rgba(242, 235, 217, .38) inset;
+  }
+
+  .btn:active { transform: scale(.97); }
+
+  .btn .sheen {
+    position: absolute;
+    top: 0; left: -120%;
+    width: 55%; height: 100%;
+    background: linear-gradient(100deg, transparent, rgba(242, 235, 217, .42), transparent);
+    transform: skewX(-22deg);
+    animation: sheenSweep 3.4s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  @keyframes sheenSweep {
+    0%   { left: -120%; }
+    55%  { left: 160%; }
+    100% { left: 160%; }
+  }
+
+  .btn svg { width: 21px; height: 21px; flex-shrink: 0; }
+
+  /* 按钮外发光：不再用负 z-index，放在按钮下层，且被卡片裁剪 */
+  .btnWrap::before {
+    content: "";
+    position: absolute;
+    inset: -5px;
+    border-radius: 23px;
+    background: linear-gradient(115deg, #2ea88c, #d6b26e);
+    filter: blur(16px);
+    opacity: .28;
+    z-index: 0;
+    animation: btnGlow 2.8s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  @keyframes btnGlow {
+    0%, 100% { opacity: .22; transform: scale(.98); }
+    50%      { opacity: .45; transform: scale(1.02); }
+  }
+
+  .ripple {
+    position: absolute;
+    border-radius: 50%;
+    background: rgba(242, 235, 217, .45);
+    transform: scale(0);
+    animation: rippleGo .65s ease-out forwards;
+    pointer-events: none;
+  }
+
+  @keyframes rippleGo {
+    to { transform: scale(4); opacity: 0; }
+  }
+
+  /* ===== 文件名 + 状态 ===== */
+  .filename {
+    margin-top: 16px;
+    text-align: center;
+    font-size: 12px;
+    letter-spacing: .4px;
+    color: rgba(242, 235, 217, .34);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    word-break: break-all;
+  }
+
+  .status {
+    margin-top: 14px;
+    text-align: center;
+    font-size: 13px;
+    min-height: 20px;
+    letter-spacing: .3px;
+    color: var(--mint);
+    opacity: 0;
+    transform: translateY(6px);
+    transition: opacity .35s ease, transform .35s ease;
+  }
+
+  .status.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .status.error { color: #fca5a5; }
+
+  .progress {
+    margin-top: 16px;
+    height: 3px;
+    border-radius: 999px;
+    background: rgba(242, 235, 217, .08);
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity .3s ease;
+  }
+
+  .progress.show { opacity: 1; }
+
+  .progress .bar {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #1c4e43, #5ef0cb, #d6b26e);
+    background-size: 200% 100%;
+    animation: barFlow 1.4s linear infinite;
+    transition: width .4s ease;
+  }
+
+  @keyframes barFlow {
+    to { background-position: 200% 0; }
+  }
+
+  .hint {
+    margin-top: 24px;
+    padding-top: 20px;
+    border-top: 1px solid rgba(242, 235, 217, .08);
+    text-align: center;
+    font-size: 12px;
+    line-height: 1.9;
+    color: rgba(238, 245, 241, .40);
+  }
+
+  .hint b {
+    color: rgba(242, 235, 217, .76);
+    font-weight: 600;
+  }
+
+  #burst {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    pointer-events: none;
+  }
+
+  /* ===== 响应式 ===== */
+  @media (max-width: 440px) {
+    .cardFrame, .card { border-radius: 26px; }
+    .card { padding: 36px 24px 30px; }
+    h1 { font-size: 24px; }
+    .logoWrap { width: 86px; height: 86px; margin-bottom: 22px; }
+    .logoBox, .logoBox img, .logoBox::after, .logoBox::before { border-radius: 23px; }
+    .logoFallback { font-size: 38px; }
+    .btn { font-size: 15.5px; padding: 16px 20px; }
+    .en { letter-spacing: 3px; font-size: 10px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<canvas id="bgCanvas"></canvas>
+<div class="aurora"></div>
+<div class="grid"></div>
+<div id="cursorGlow"></div>
+<div class="scanline"></div>
+<canvas id="burst"></canvas>
+
+<main class="stage">
+  <div class="cardFrame" id="cardFrame">
+    <section class="card" id="card">
+
+      <div class="logoWrap">
+        <div class="logoGlow"></div>
+        <div class="logoRing"></div>
+        <div class="logoRing two"></div>
+
+        <div class="logoBox">
+          <img src="icon.png" alt="CAI" id="logoImg"
+               onerror="this.style.display='none';document.getElementById('logoFallback').style.display='flex';">
+          <span class="logoFallback" id="logoFallback">cai</span>
+        </div>
+      </div>
+
+      <h1>蔡磊语翻译器</h1>
+      <span class="en">CAILEI Translator</span>
+
+      <div class="badgeRow">
+        <span class="badge version">V1.1</span>
+        <span class="badge">Android</span>
+        <span class="badge">APK</span>
+        <span class="badge">稳定版</span>
+      </div>
+
+      <div class="btnWrap">
+        <button class="btn" id="downloadBtn">
+          <span class="sheen"></span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          立即下载
+        </button>
+      </div>
+
+      <div class="filename">CAILEI_translator.apk</div>
+
+      <div class="status" id="status"></div>
+      <div class="progress" id="progress"><div class="bar" id="bar"></div></div>
+
+      <p class="hint">
+        安装前请在手机设置中开启<br>
+        <b>「允许安装未知来源应用」</b>
+      </p>
+
+    </section>
+  </div>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  const FILE = 'CAILEI_translator.apk';
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* =====================================================
+     1. 背景粒子网络
+  ===================================================== */
+  const bgCanvas = document.getElementById('bgCanvas');
+  const bgCtx = bgCanvas.getContext('2d');
+  let bgW = 0, bgH = 0, dpr = 1;
+  let particles = [];
+  const mouse = { x: -9999, y: -9999 };
+
+  function resizeBG() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    bgW = window.innerWidth;
+    bgH = window.innerHeight;
+    bgCanvas.width  = bgW * dpr;
+    bgCanvas.height = bgH * dpr;
+    bgCanvas.style.width  = bgW + 'px';
+    bgCanvas.style.height = bgH + 'px';
+    bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  function initParticles() {
+    const count = Math.min(90, Math.floor((bgW * bgH) / 16000));
+    particles = [];
+    for (let i = 0; i < count; i++) {
+      particles.push({
+        x: Math.random() * bgW,
+        y: Math.random() * bgH,
+        vx: (Math.random() - .5) * .28,
+        vy: (Math.random() - .5) * .28,
+        r: Math.random() * 1.6 + .5
+      });
+    }
+  }
+
+  const COLORS = ['46,168,140', '94,240,203', '214,178,110'];
+
+  function drawBG() {
+    bgCtx.clearRect(0, 0, bgW, bgH);
+
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+
+      const dxm = p.x - mouse.x;
+      const dym = p.y - mouse.y;
+      const dm = Math.hypot(dxm, dym);
+      if (dm < 140 && dm > 0.1) {
+        const f = (140 - dm) / 140 * 0.55;
+        p.vx += (dxm / dm) * f;
+        p.vy += (dym / dm) * f;
+      }
+
+      p.vx *= 0.985;
+      p.vy *= 0.985;
+
+      p.x += p.vx + (Math.random() - .5) * 0.05;
+      p.y += p.vy + (Math.random() - .5) * 0.05;
+
+      if (p.x < -20) p.x = bgW + 20;
+      if (p.x > bgW + 20) p.x = -20;
+      if (p.y < -20) p.y = bgH + 20;
+      if (p.y > bgH + 20) p.y = -20;
+
+      const c = COLORS[i % 3];
+      bgCtx.beginPath();
+      bgCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      bgCtx.fillStyle = `rgba(${c}, .55)`;
+      bgCtx.fill();
+
+      for (let j = i + 1; j < particles.length; j++) {
+        const q = particles[j];
+        const dx = p.x - q.x;
+        const dy = p.y - q.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 120) {
+          const alpha = (1 - d / 120) * 0.16;
+          bgCtx.beginPath();
+          bgCtx.moveTo(p.x, p.y);
+          bgCtx.lineTo(q.x, q.y);
+          bgCtx.strokeStyle = `rgba(${c}, ${alpha})`;
+          bgCtx.lineWidth = 0.7;
+          bgCtx.stroke();
+        }
+      }
+    }
+
+    requestAnimationFrame(drawBG);
+  }
+
+  /* =====================================================
+     2. 鼠标光晕 + 外层卡片框 3D 倾斜
+  ===================================================== */
+  const cursorGlow = document.getElementById('cursorGlow');
+  const cardFrame = document.getElementById('cardFrame');
+
+  let gx = 0, gy = 0, tgx = 0, tgy = 0;
+
+  function animateGlow() {
+    gx += (tgx - gx) * 0.12;
+    gy += (tgy - gy) * 0.12;
+    cursorGlow.style.transform = `translate(${gx}px, ${gy}px) translate(-50%, -50%)`;
+    requestAnimationFrame(animateGlow);
+  }
+
+  window.addEventListener('pointermove', (e) => {
+    mouse.x = e.clientX;
+    mouse.y = e.clientY;
+
+    tgx = e.clientX;
+    tgy = e.clientY;
+    cursorGlow.style.opacity = '1';
+
+    if (!reduceMotion) {
+      const rect = cardFrame.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const px = (e.clientX - cx) / rect.width;
+      const py = (e.clientY - cy) / rect.height;
+
+      const rotY = px * 9;
+      const rotX = -py * 9;
+      cardFrame.style.transform =
+        `rotateX(${rotX}deg) rotateY(${rotY}deg)`;
+    }
+  }, { passive: true });
+
+  window.addEventListener('pointerleave', () => {
+    cursorGlow.style.opacity = '0';
+    mouse.x = -9999;
+    mouse.y = -9999;
+    cardFrame.style.transform = 'rotateX(0deg) rotateY(0deg)';
+  });
+
+  /* =====================================================
+     3. 点击涟漪 + 粒子爆发
+  ===================================================== */
+  const burstCanvas = document.getElementById('burst');
+  const burstCtx = burstCanvas.getContext('2d');
+  let burstW = 0, burstH = 0;
+  let bursts = [];
+
+  function resizeBurst() {
+    const d = Math.min(window.devicePixelRatio || 1, 2);
+    burstW = window.innerWidth;
+    burstH = window.innerHeight;
+    burstCanvas.width  = burstW * d;
+    burstCanvas.height = burstH * d;
+    burstCanvas.style.width  = burstW + 'px';
+    burstCanvas.style.height = burstH + 'px';
+    burstCtx.setTransform(d, 0, 0, d, 0, 0);
+  }
+
+  function spawnBurst(cx, cy) {
+    const n = 26;
+    for (let i = 0; i < n; i++) {
+      const angle = (Math.PI * 2 * i) / n + Math.random() * 0.4;
+      const speed = 2 + Math.random() * 5;
+      bursts.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 1,
+        r: 1.5 + Math.random() * 2.5,
+        color: COLORS[Math.floor(Math.random() * 3)]
+      });
+    }
+  }
+
+  function animateBurst() {
+    burstCtx.clearRect(0, 0, burstW, burstH);
+
+    for (let i = bursts.length - 1; i >= 0; i--) {
+      const b = bursts[i];
+      b.x += b.vx;
+      b.y += b.vy;
+      b.vy += 0.12;
+      b.vx *= 0.97;
+      b.vy *= 0.97;
+      b.life -= 0.022;
+
+      if (b.life <= 0) {
+        bursts.splice(i, 1);
+        continue;
+      }
+
+      burstCtx.beginPath();
+      burstCtx.arc(b.x, b.y, b.r * b.life, 0, Math.PI * 2);
+      burstCtx.fillStyle = `rgba(${b.color}, ${b.life * 0.9})`;
+      burstCtx.fill();
+    }
+
+    requestAnimationFrame(animateBurst);
+  }
+
+  /* =====================================================
+     4. 下载逻辑
+  ===================================================== */
+  const btn      = document.getElementById('downloadBtn');
+  const statusEl = document.getElementById('status');
+  const progress = document.getElementById('progress');
+  const bar      = document.getElementById('bar');
+
+  function setStatus(msg, isError = false) {
+    statusEl.textContent = msg;
+    statusEl.className = 'status show' + (isError ? ' error' : '');
+  }
+
+  function clearStatus() {
+    statusEl.className = 'status';
+    statusEl.textContent = '';
+  }
+
+  btn.addEventListener('click', async (e) => {
+    clearStatus();
+
+    const rect = btn.getBoundingClientRect();
+    const size = Math.max(rect.width, rect.height);
+    const ripple = document.createElement('span');
+    ripple.className = 'ripple';
+    ripple.style.width = ripple.style.height = size + 'px';
+    ripple.style.left = (e.clientX - rect.left - size / 2) + 'px';
+    ripple.style.top  = (e.clientY - rect.top  - size / 2) + 'px';
+    btn.appendChild(ripple);
+    setTimeout(() => ripple.remove(), 700);
+
+    if (!reduceMotion) {
+      spawnBurst(e.clientX, e.clientY);
+    }
+
+    btn.style.pointerEvents = 'none';
+    progress.classList.add('show');
+    bar.style.width = '8%';
+    setStatus('正在检查安装包…');
+
+    try {
+      const res = await fetch(FILE, { method: 'HEAD', cache: 'no-store' });
+
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+
+      bar.style.width = '40%';
+
+      const a = document.createElement('a');
+      a.href = FILE;
+      a.download = FILE;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+
+      bar.style.width = '100%';
+
+      const len = res.headers.get('content-length');
+      const sizeTip = len
+        ? ` · ${(Number(len) / 1048576).toFixed(2)} MB`
+        : '';
+
+      setStatus(`✓ 已开始下载${sizeTip}`);
+
+      setTimeout(() => {
+        progress.classList.remove('show');
+        bar.style.width = '0%';
+        btn.style.pointerEvents = '';
+        setTimeout(clearStatus, 400);
+      }, 2200);
+
+    } catch (err) {
+      progress.classList.remove('show');
+      bar.style.width = '0%';
+      btn.style.pointerEvents = '';
+
+      setStatus('✕ 未找到 CAILEI_translator.apk，请确认文件与网页在同一目录下', true);
+      console.error('下载失败：', err);
+
+      btn.animate(
+        [
+          { transform: 'translateX(0)' },
+          { transform: 'translateX(-6px)' },
+          { transform: 'translateX(6px)' },
+          { transform: 'translateX(-3px)' },
+          { transform: 'translateX(0)' }
+        ],
+        { duration: 320, easing: 'ease-out' }
+      );
+    }
+  });
+
+  /* =====================================================
+     5. 初始化
+  ===================================================== */
+  function resizeAll() {
+    resizeBG();
+    resizeBurst();
+    initParticles();
+  }
+
+  window.addEventListener('resize', resizeAll);
+
+  resizeAll();
+  if (!reduceMotion) {
+    drawBG();
+    animateBurst();
+    animateGlow();
+  } else {
+    bgCtx.clearRect(0, 0, bgW, bgH);
+  }
+
+})();
+</script>
+</body>
+</html>
